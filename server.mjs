@@ -8,7 +8,6 @@ import { setDefaultResultOrder } from "node:dns";
 import { Cache } from "./lib/cache.mjs";
 import { Sources } from "./lib/sources.mjs";
 import { Snapshot } from "./lib/snapshot.mjs";
-import { GlobalIndex } from "./lib/global-index.mjs";
 import { loadDanAsset } from "./lib/dan-assets.mjs";
 import { Visitors } from "./lib/visitors.mjs";
 
@@ -17,14 +16,22 @@ setDefaultResultOrder("ipv4first");
 const config = JSON.parse(
   await fsp.readFile(path.join(root, "config.json"), "utf8"),
 );
-const redis = config.redisUrl
-  ? new (await import("./lib/redis-cache.mjs")).RedisCache(config.redisUrl)
+const redisUrl = process.env.PPY_REDIS_URL || config.redisUrl || null;
+const postgresUrl = process.env.PPY_POSTGRES_URL || config.postgresUrl || null;
+const nodeRole = process.env.PPY_NODE_ROLE || config.nodeRole || "worker";
+
+const redis = redisUrl
+  ? new (await import("./lib/redis-cache.mjs")).RedisCache(redisUrl)
   : null;
 if (redis) await redis.connect();
 const cache = new Cache(path.join(root, "data"), {
   memoryBytes:
     Math.max(0, Math.min(256, Number(config.memoryCacheMB) || 0)) * 1048576,
   redis,
+  disableSqlite:
+    config.disableSqliteCache !== undefined
+      ? Boolean(config.disableSqliteCache)
+      : Boolean(redis && postgresUrl),
 });
 let oauth;
 try { oauth = JSON.parse(await fsp.readFile(path.join(root, 'oauth.local.json'), 'utf8')); }
@@ -37,9 +44,21 @@ const sources = new Sources(cache, {
   localBeatmapDirectory: config.localBeatmapDirectory,
 });
 sources.snapshot = new Snapshot(path.join(root, 'data/snapshot/snapshot.sqlite'));
-const globalIndex = new GlobalIndex(path.join(root, "data"), sources, cache, {
-  autoStart: config.disableBackgroundSync !== true,
-});
+
+let globalIndex;
+if (postgresUrl) {
+  const { GlobalIndexPg } = await import("./lib/global-index-pg.mjs");
+  globalIndex = new GlobalIndexPg(postgresUrl, sources, cache, {
+    autoStart: config.disableBackgroundSync !== true && nodeRole === "worker",
+    role: nodeRole,
+  });
+  await globalIndex.init();
+} else {
+  const { GlobalIndex } = await import("./lib/global-index.mjs");
+  globalIndex = new GlobalIndex(path.join(root, "data"), sources, cache, {
+    autoStart: config.disableBackgroundSync !== true,
+  });
+}
 sources.globalIndex = globalIndex;
 const mime = {
   ".html": "text/html; charset=utf-8",
@@ -117,10 +136,11 @@ const server = http.createServer(async (req, res) => {
           redis: redis?.status || "disabled",
         },
         snapshot: sources.snapshot.open() ? {date:sources.snapshot.date, scope:'Mania top 10,000 sample; legacy BP preview'} : null,
-        global_index: globalIndex.status(),
+        global_index: await globalIndex.status(),
+        cluster: globalIndex.clusterStatus?.() || { enabled: false, healthy: true, degraded: false },
       });
     if (req.method === "GET" && url.pathname === "/api/sync/status")
-      return json(res, 200, globalIndex.status());
+      return json(res, 200, await globalIndex.status());
     if (req.method === "GET" && url.pathname === "/api/results/latest") {
       const kParam = url.searchParams.get("keys");
       const target =

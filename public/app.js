@@ -2306,9 +2306,27 @@ document.addEventListener(
   true,
 );
 
+function updateClusterHealth(cluster) {
+  const banner = $("node-degraded-banner");
+  const degraded = Boolean(cluster?.enabled && cluster?.degraded);
+  state.nodeDegraded = degraded;
+  if (!banner) return;
+  if (!degraded) {
+    banner.hidden = true;
+    banner.textContent = "";
+    return;
+  }
+  const isZh = (document.documentElement.lang || "").toLowerCase().startsWith("zh");
+  banner.textContent = isZh
+    ? "数据计算节点暂时离线，已自动切换至网关应急直连模式（全服离线索引暂不可用，实时查询与账号分析仍可正常使用）。"
+    : "Data/compute node is temporarily unreachable; running in gateway live-fallback mode (live queries and account analysis remain available).";
+  banner.hidden = false;
+}
+
 function renderSyncStatus(sync) {
   if (!sync) return;
   state.syncStatus = sync;
+  if (sync.cluster) updateClusterHealth(sync.cluster);
   const pill = $("sync-pill-text");
   const dot = document.querySelector("#sync-open .sync-dot");
   if (pill) {
@@ -2375,7 +2393,11 @@ $("sync-open")?.addEventListener("click", async () => {
 
 setInterval(async () => {
   if (!state.token) return;
-  if ($("sync-dialog")?.open || (state.syncStatus?.running && state.syncStatus?.phase !== "standby")) {
+  if (
+    state.nodeDegraded ||
+    $("sync-dialog")?.open ||
+    (state.syncStatus?.running && state.syncStatus?.phase !== "standby")
+  ) {
     try {
       renderSyncStatus(await api("/api/sync/status"));
     } catch {}
@@ -2398,6 +2420,7 @@ async function boot() {
     $("shutdown").hidden = !!info.hosted;
     $("storage-path").textContent = info.root;
     $("download-path").textContent = info.download_directory;
+    if (info.cluster) updateClusterHealth(info.cluster);
     if (info.global_index) renderSyncStatus(info.global_index);
     await document.fonts.ready;
     Chart.defaults.font.family = "Helper Nunito";

@@ -35,6 +35,16 @@ body {
     sans-serif;
 }
 .language-toggle { white-space: nowrap; min-width: 64px; }
+.node-degraded-banner {
+  margin: 14px 0 4px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(233, 189, 120, 0.42);
+  background: rgba(233, 189, 120, 0.12);
+  color: var(--amber);
+  font-size: 13px;
+  line-height: 1.5;
+}
 html[lang="zh-CN"] body { font-family: "Helper Nunito", "Microsoft YaHei", "PingFang SC", sans-serif; }
 @media (max-width: 600px) {
   .header-inner { flex-wrap: wrap; gap: 12px; }
