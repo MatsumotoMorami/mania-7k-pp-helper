@@ -625,6 +625,26 @@ assert.ok(lnCalc.avg_ln_ms >= 450);
     w.document.getElementById("ladder-host").textContent.includes("✓ 已进库"),
     false,
   );
+
+  // 9. Verify Client & CL Mod recommendations (ManiaHitWindows.cs exact OD 8.0 crossover + LN tail guidance)
+  const recHighOd = core.recommendClientMod({ od: 9.0, mod: "NM", ln_ratio: 0.05 });
+  assert.equal(recHighOd.client, "Lazer");
+  assert.equal(recHighOd.cl, "yes");
+  assert.equal(recHighOd.cl_label, "加 CL");
+  assert.ok(recHighOd.w_lazer_cl > recHighOd.w_lazer_nocl);
+
+  const recLowOd = core.recommendClientMod({ od: 7.0, mod: "NM", ln_ratio: 0.52 });
+  assert.equal(recLowOd.client, "Lazer");
+  assert.equal(recLowOd.cl, "no");
+  assert.equal(recLowOd.cl_label, "不加 CL");
+  assert.ok(recLowOd.w_lazer_nocl > recLowOd.w_lazer_cl);
+  assert.equal(recLowOd.ln_hint, "糊尾选Stable");
+
+  const recMidOd = core.recommendClientMod({ od: 8.0, mod: "DT", ln_ratio: 0.02 });
+  assert.equal(recMidOd.cl, "optional");
+  assert.ok(recMidOd.best_w320 > recMidOd.w_stable);
+
+  assert.ok(w.document.getElementById("ladder-host").textContent.includes("Lazer"));
   w.close();
 }
 

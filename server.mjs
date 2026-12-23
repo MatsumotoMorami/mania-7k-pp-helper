@@ -147,13 +147,16 @@ const server = http.createServer(async (req, res) => {
       const refresh = ["1", "true"].includes(
         (url.searchParams.get("refresh") || "").toLowerCase(),
       );
+      const autoKeys = ["1", "true"].includes(
+        (url.searchParams.get("auto_keys") || "").toLowerCase(),
+      );
       const headerAuth = req.headers.authorization || "";
       const bearerToken = headerAuth.startsWith("Bearer ")
         ? headerAuth.slice(7).trim()
         : "";
       const profile = await sources.withForeground(() =>
         sources.analyzePlayer(
-          { user: userQuery, keys, refresh, bearerToken },
+          { user: userQuery, keys, autoKeys, refresh, bearerToken },
           AbortSignal.timeout(90000),
         ),
       );
@@ -212,6 +215,7 @@ const server = http.createServer(async (req, res) => {
             {
               user: input.user || "",
               keys: Number(input.keys) === 4 ? 4 : 7,
+              autoKeys: input.auto_keys === true,
               refresh: input.refresh === true,
               bearerToken: input.bearer_token || "",
               localReplays: Array.isArray(input.local_replays)

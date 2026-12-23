@@ -1927,9 +1927,9 @@ dialog::backdrop {
 }
 .ladder-row {
   display: grid;
-  grid-template-columns: 28px minmax(260px, 1.8fr) minmax(160px, 1.1fr) 92px 155px 68px auto;
+  grid-template-columns: 28px minmax(240px, 1.7fr) minmax(150px, 1fr) 82px 158px 150px 64px auto;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   padding: 10px 16px;
   border-top: 1px solid #393137;
   font-size: 12px;
@@ -2285,6 +2285,7 @@ dialog::backdrop {
     min-width: 0;
   }
   .ladder-style,
+  .ladder-client,
   .ladder-pp,
   .ladder-freq,
   .ladder-row .download-links {
@@ -2432,4 +2433,64 @@ body[data-keys="4"] .brand-mark i:nth-child(5) {
   background: linear-gradient(145deg, #214039, #182825);
   border: 1.5px solid #7cddc3;
   color: #b7faea;
+}
+
+/* Recommended Client (Lazer/Stable) & CL Mod Pills */
+.client-rec-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: help;
+}
+.client-rec-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.client-pill,
+.cl-pill,
+.switch-tip {
+  display: inline-block;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.client-lazer {
+  background: #36263d;
+  color: #eeb8ff;
+  border: 1px solid #6b487a;
+}
+.cl-pill.cl-yes {
+  background: #472838;
+  color: #ff9bc7;
+  border: 1px solid #964c71;
+}
+.cl-pill.cl-no {
+  background: #1f3c35;
+  color: #7ef0d2;
+  border: 1px solid #3c7567;
+}
+.cl-pill.cl-optional {
+  background: #2f2a30;
+  color: #c7b8c1;
+  border: 1px solid #564a53;
+}
+.switch-tip {
+  background: #45371e;
+  color: #ffd57e;
+  border: 1px solid #8a6b32;
+}
+.client-rec-sub {
+  font-size: 10px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.client-rec-sub em {
+  font-style: normal;
+  color: var(--amber);
 }

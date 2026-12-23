@@ -168,6 +168,89 @@ export function patternLabels(map) {
   return out;
 }
 
+/**
+ * Exact osu.Game.Rulesets.Mania (ManiaHitWindows.cs + HoldNote/TailNote)
+ * client & Classic (CL) Mod recommendation for maximizing customAcc & PP.
+ */
+export function recommendClientMod(map) {
+  const hasOd = map?.od != null && Number.isFinite(Number(map.od));
+  const od = hasOd ? Number(map.od) : 8.0;
+  const mod = map?.mod || "NM";
+  const rate = { HT: 0.75, NM: 1.0, DT: 1.5 }[mod] || 1.0;
+
+  // ManiaHitWindows.cs Perfect (320) base window:
+  // +CL: fixed 16ms; No-CL: 19.4->13.9ms for OD 5->10, 22.4->19.4ms for OD 0->5.
+  const perfBaseNoCl =
+    od >= 5
+      ? 19.4 + ((13.9 - 19.4) * (od - 5)) / 5
+      : 19.4 - ((22.4 - 19.4) * (5 - od)) / 5;
+
+  // Real-time finger hit window in milliseconds (song-time floor + 0.5ms Lazer rounding, divided by rate)
+  const wLazerNoCl = Number(((Math.floor(perfBaseNoCl * rate) + 0.5) / rate).toFixed(2));
+  const wLazerCl = Number(((Math.floor(16 * rate) + 0.5) / rate).toFixed(2));
+  const wStable = Number((Math.floor(16 * rate) / rate).toFixed(2));
+
+  const lnRatio = Number.isFinite(Number(map?.ln_ratio)) ? Number(map.ln_ratio) : 0;
+  const diffCl = wLazerCl - wLazerNoCl;
+
+  let client = "Lazer";
+  let cl = "optional";
+  let cl_label = "CL 均可";
+  let code = "lazer_any";
+  let best_w320 = wLazerCl;
+  let alt_w320 = wStable;
+  let reason = "";
+
+  if (diffCl > 0.05) {
+    cl = "yes";
+    cl_label = "加 CL";
+    code = "lazer_cl";
+    best_w320 = wLazerCl;
+    alt_w320 = wLazerNoCl;
+    reason = `OD ${od.toFixed(1)} 高判谱：Lazer 开启 +CL 彩300窗口放宽至 ±${wLazerCl}ms（不加 CL 会缩紧至 ±${wLazerNoCl}ms，Stable 为 ±${wStable}ms；+CL 无任何 pp 扣分）`;
+  } else if (diffCl < -0.05) {
+    cl = "no";
+    cl_label = "不加 CL";
+    code = "lazer_v2";
+    best_w320 = wLazerNoCl;
+    alt_w320 = wLazerCl;
+    reason = `OD ${od.toFixed(1)} 低判红利：Lazer 原生不加 CL 彩300窗口高达 ±${wLazerNoCl}ms（加 CL 反而锁死缩回 ±${wLazerCl}ms，Stable 仅 ±${wStable}ms）`;
+  } else {
+    cl = "optional";
+    cl_label = "CL 均可";
+    code = "lazer_any";
+    best_w320 = wLazerCl;
+    alt_w320 = wStable;
+    reason = `OD ${od.toFixed(1)} 临界点：Lazer 加不加 CL 彩300窗口同为 ±${wLazerCl}ms（均比 Stable ±${wStable}ms 宽 +${(wLazerCl - wStable).toFixed(2)}ms）`;
+  }
+
+  let ln_hint = "";
+  if (lnRatio >= 0.35) {
+    ln_hint = "糊尾选Stable";
+    reason += ` · 面条占比 ${Math.round(lnRatio * 100)}%：正常松尾在 Lazer 享 1.5x 独立宽尾判且头尾不连带掉准，上限最高；唯独习惯按死不松糊尾防断时可退用 Stable（Lazer 按死不松尾判 Miss，Stable 给 200）`;
+  } else if (lnRatio >= 0.12) {
+    ln_hint = "头尾解耦";
+    reason += ` · 含 ${Math.round(lnRatio * 100)}% 面条：Lazer 头尾独立计判，尾判小失误不会像 Stable 那样把完美头判连带拉成 200/100`;
+  }
+
+  return {
+    client,
+    cl,
+    cl_label,
+    code,
+    od: Number(od.toFixed(1)),
+    has_od: hasOd,
+    best_w320,
+    w_lazer_cl: wLazerCl,
+    w_lazer_nocl: wLazerNoCl,
+    w_stable: wStable,
+    gain_vs_stable_ms: Number((best_w320 - wStable).toFixed(2)),
+    gain_vs_alt_cl_ms: Number(Math.abs(diffCl).toFixed(2)),
+    ln_hint,
+    reason,
+  };
+}
+
 export function recomputeForPlayers(map, allowedIds) {
   if (!allowedIds) return map;
   const samples = Array.isArray(map.samples)
@@ -217,6 +300,7 @@ export function filterTableMaps(
     style = "all",
     pattern = "all",
     speed = "all",
+    clientRec = "all",
     regularDan = "",
     lnDan = "",
     hideOutliers = true,
@@ -273,6 +357,12 @@ export function filterTableMaps(
     if (pattern !== "all") {
       const pTags = Array.isArray(map.patterns) ? map.patterns : [];
       if (!pTags.includes(pattern)) continue;
+    }
+
+    if (clientRec !== "all") {
+      const rec = recommendClientMod(map);
+      if (clientRec === "cl_yes" && rec.cl !== "yes") continue;
+      if (clientRec === "cl_no" && rec.cl !== "no") continue;
     }
 
     if (hideOutliers) {

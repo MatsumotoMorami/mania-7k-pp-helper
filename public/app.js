@@ -1,5 +1,5 @@
-import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261222";
-import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261222";
+import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261223";
+import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261223";
 initLanguage();
 import {
   STAGE_PRESETS,
@@ -13,10 +13,11 @@ import {
   danBadge,
   styleMeta,
   patternLabels,
+  recommendClientMod,
   filterTableMaps,
   buildLadderTiers,
   parseOsrHeader,
-} from "./core.js?v=20261222";
+} from "./core.js?v=20261223";
 
 const $ = (id) => document.getElementById(id);
 const esc = (value) =>
@@ -78,6 +79,7 @@ const state = {
     style: "all",
     pattern: "all",
     speed: "all",
+    clientRec: "all",
     regularDan: "",
     lnDan: "",
     hideOutliers: true,
@@ -669,6 +671,12 @@ function syncFilterUI() {
       btn.dataset.filterSpeed === state.filters.speed,
     );
   });
+  document.querySelectorAll("[data-filter-client]").forEach((btn) => {
+    btn.classList.toggle(
+      "active",
+      btn.dataset.filterClient === (state.filters.clientRec || "all"),
+    );
+  });
   if ($("filter-clean")) $("filter-clean").checked = state.filters.hideOutliers;
   if ($("filter-unplayed")) {
     const tableKeys = state.result
@@ -802,6 +810,26 @@ function renderStyleAndPatterns(map) {
   </div>`;
 }
 
+function renderClientModRec(map, currentClient = null) {
+  const rec = recommendClientMod(map);
+  let switchBadge = "";
+  if (currentClient === "stable") {
+    switchBadge = `<span class="switch-tip">换Lazer涨准</span>`;
+  } else if (currentClient === "lazer_v2" && rec.cl === "yes") {
+    switchBadge = `<span class="switch-tip">建议开CL</span>`;
+  } else if (currentClient === "lazer_cl" && rec.cl === "no") {
+    switchBadge = `<span class="switch-tip">建议关CL</span>`;
+  }
+  return `<div class="client-rec-cell" title="${esc(rec.reason)}">
+    <div class="client-rec-badges">
+      <span class="client-pill client-lazer">${esc(rec.client)}</span>
+      <span class="cl-pill cl-${esc(rec.cl)}">${esc(rec.cl_label)}</span>
+      ${switchBadge}
+    </div>
+    <div class="client-rec-sub">OD${num(rec.od, 1)} · 彩±${num(rec.best_w320, 1)}ms${rec.ln_hint ? ` · <em>${esc(rec.ln_hint)}</em>` : ""}</div>
+  </div>`;
+}
+
 function renderLadderRow(map, myPlay, poolSize) {
   const rate = { HT: 0.75, NM: 1, DT: 1.5 }[map.mod] || 1;
   const seconds = Math.round((map.length || 0) / rate);
@@ -828,6 +856,7 @@ function renderLadderRow(map, myPlay, poolSize) {
       <span class="speed-badge speed-${map.mod}">${map.mod === "DT" ? "DT/NC" : map.mod}</span>
       <strong class="star-value">${num(map.stars, 2)}★</strong>
     </div>
+    <div class="ladder-client">${renderClientModRec(map)}</div>
     <div class="ladder-pp">
       <div class="achieved-pp">${map.pp_median != null ? `实得 <strong>${num(map.pp_median, 0)}</strong> pp` : map.pp_96 != null ? `96% <strong>${num(map.pp_96, 0)}</strong> pp` : "--"}</div>
       <div class="pp-benchmarks">${map.acc_median != null ? `均准 ${num(map.acc_median, 1)}% · ` : ""}${map.pp_98 != null ? `98% ${num(map.pp_98, 0)}` : ""} / SS ${num(map.pp_max, 0)}</div>
@@ -875,6 +904,12 @@ $("table-controls")?.addEventListener("click", (event) => {
   if (speedBtn) {
     state.filters.speed = speedBtn.dataset.filterSpeed;
     renderMapViews();
+    return;
+  }
+  const clientBtn = event.target.closest("[data-filter-client]");
+  if (clientBtn) {
+    state.filters.clientRec = clientBtn.dataset.filterClient;
+    renderMapViews();
   }
 });
 
@@ -899,6 +934,7 @@ $("filter-reset")?.addEventListener("click", () => {
     style: "all",
     pattern: "all",
     speed: "all",
+    clientRec: "all",
     regularDan: "",
     lnDan: "",
     hideOutliers: true,
@@ -1019,38 +1055,32 @@ async function runAccountAnalysis({
     icons();
   }
   try {
-    const fetchForKeys = async (targetKeys) => {
+    const fetchForKeys = async (targetKeys, auto = false) => {
       if (bearerToken || state.localReplays.length) {
         return api("/api/player/analyze", {
           user,
           keys: targetKeys,
+          auto_keys: auto,
           refresh,
           bearer_token: bearerToken,
           local_replays: state.localReplays,
         });
       }
       return api(
-        `/api/player/analyze?user=${encodeURIComponent(user)}&keys=${targetKeys}${refresh ? "&refresh=1" : ""}`,
+        `/api/player/analyze?user=${encodeURIComponent(user)}&keys=${targetKeys}${auto ? "&auto_keys=1" : ""}${refresh ? "&refresh=1" : ""}`,
       );
     };
 
-    let data = await fetchForKeys(state.keys);
+    let data = await fetchForKeys(state.keys, allowAutoKeySwitch);
     if (reqSeq !== state.accountReqSeq) return;
 
-    // If user searched a single-mode player (e.g. Saragi: 4K 21,386pp / 7K 0pp) while on the empty mode, auto-switch!
-    const otherK = state.keys === 4 ? 7 : 4;
-    const otherPp = Number(otherK === 4 ? data?.pp_4k : data?.pp_7k) || 0;
-    if (
-      allowAutoKeySwitch &&
-      (Number(data?.pp) || 0) === 0 &&
-      (data?.deep?.counts?.unique_7k_analyzed || 0) === 0 &&
-      otherPp >= 50
-    ) {
-      await setKeyMode(otherK, { reloadAccount: false, autoSwitchTable: true });
-      data = await fetchForKeys(otherK);
-      if (reqSeq !== state.accountReqSeq) return;
+    // Server already auto-switched key_count in 1 single round-trip if requested mode had 0 pp!
+    if (allowAutoKeySwitch && data?.auto_switched_from && data.key_count && data.key_count !== state.keys) {
+      const switchedK = data.key_count;
+      void setKeyMode(switchedK, { reloadAccount: false, autoSwitchTable: true });
+      const switchedPp = Number(data.pp) || 0;
       toast(
-        `检测到 ${data.username} 主修 ${otherK}K (${num(otherPp, 0)} pp)，已自动切换至 ${otherK}K 诊断视角`,
+        `检测到 ${data.username} 主修 ${switchedK}K (${num(switchedPp, 0)} pp)，已自动切换至 ${switchedK}K 诊断视角`,
       );
     }
     if (state.account?.id && data?.id && state.account.id !== data.id) {
@@ -1355,6 +1385,7 @@ function renderAccountDashboard() {
                     <th>谱面</th>
                     <th>米面</th>
                     <th>倍速 / 星级</th>
+                    <th>推荐端 / CL</th>
                     <th class="numeric">当前成绩</th>
                     <th class="numeric">提准目标</th>
                     <th class="numeric">潜在涨幅</th>
@@ -1369,6 +1400,7 @@ function renderAccountDashboard() {
                         <td><a href="${esc(tItem.osu_url)}" target="_blank" rel="noreferrer"><strong>${esc(tItem.title)}</strong></a> <span class="muted small">[${esc(tItem.difficulty)}]</span></td>
                         <td><span class="style-badge ${sm.cls}">${esc(sm.label)}${sm.pct != null ? ` ${sm.pct}%` : ""}</span></td>
                         <td><span class="speed-badge speed-${tItem.mod}">${tItem.mod}</span> <span class="star-value">${num(tItem.stars, 2)}★</span></td>
+                        <td>${renderClientModRec(tItem, tItem.client)}</td>
                         <td class="numeric">${num(tItem.current_acc, 2)}% · <strong>${num(tItem.current_pp)} pp</strong>${tItem.miss_count ? ` <span class="muted small">(${tItem.miss_count}m)</span>` : ""}</td>
                         <td class="numeric">${num(tItem.target_acc, 1)}% → <strong>${num(tItem.target_pp)} pp</strong></td>
                         <td class="numeric gain-cell">+${num(tItem.gain_pp)} pp</td>
@@ -1480,7 +1512,7 @@ function renderAccountScoreTable(rows, tab, accKey = state.keys) {
         <th class="numeric">准确率</th>
         <th class="numeric">彩黄比 / 失误</th>
         <th class="numeric">实得 / SS pp</th>
-        <th>端</th>
+        <th>当时端 / 推荐端&amp;CL</th>
       </tr>
     </thead>
     <tbody>
@@ -1495,7 +1527,7 @@ function renderAccountScoreTable(rows, tab, accKey = state.keys) {
             <td class="numeric"><strong>${num(s.acc, 2)}%</strong></td>
             <td class="numeric">${s.pa_ratio != null ? `${num(s.pa_ratio, 2)}:1` : "--"}${j ? `<div class="small muted">200:${j.good} · M:${j.miss}</div>` : ""}</td>
             <td class="numeric"><strong class="pp-value">${s.pp != null ? num(s.pp, 1) : s.estimated_pp != null ? `~${num(s.estimated_pp, 0)}` : "--"}</strong> <span class="muted small">/ ${num(s.pp_max, 0)}</span></td>
-            <td><span class="small muted">${esc(clientLabel(s.client))}</span></td>
+            <td><div class="small muted" style="margin-bottom:2px">当时: ${esc(clientLabel(s.client))}</div>${renderClientModRec(s, s.client)}</td>
           </tr>`;
         })
         .join("")}
@@ -1894,6 +1926,7 @@ const mapColumns = [
   { key: "title", name: t("Beatmap") },
   { key: "ln_ratio", name: t("Style / Pattern") },
   { key: "mod", name: t("Speed") },
+  { key: "od", name: t("Client / CL") },
   { key: "stars", name: t("Stars"), numeric: true },
   { key: "pp_median", name: t("Cohort pp"), numeric: true },
   { key: "pp_max", name: t("PP ceiling"), numeric: true },
@@ -2102,7 +2135,7 @@ function mapRow(map, bulk) {
   const playedBadge = myPlay
     ? ` <span class="played-badge">✓ ${myPlay.pp ? `${num(myPlay.pp, 0)}pp` : "已进库"}</span>`
     : "";
-  return `${bulk ? `<td><input type="checkbox" class="select-row" data-key="${esc(map.key)}" aria-label="Select ${esc(map.title)} ${map.mod}" ${state.selected.has(map.key) ? "checked" : ""}></td>` : ""}<td class="numeric rank-cell">${num(map.frequency_rank)}</td><td><div class="map-cell"><img class="map-cover" src="${esc(safeUrl(map.cover))}" alt="" loading="lazy"><div class="map-copy"><div class="artist">${esc(map.artist)}${playedBadge}</div><a href="${esc(map.osu_url)}" target="_blank" rel="noreferrer">${esc(map.title)}</a><div class="difficulty">${esc(map.difficulty)}</div><div class="creator">${esc(map.creator)} / ${esc(map.status)}</div></div></div></td><td>${renderStyleAndPatterns(map)}</td><td><span class="speed-badge speed-${map.mod}">${map.mod === "DT" ? "DT/NC" : map.mod}</span></td><td class="numeric star-value" title="${esc(map.calculation_error || t("osu!mania stars at this speed"))}">${num(map.stars, 2)}</td><td class="numeric">${map.pp_median != null ? `<strong>${num(map.pp_median, 0)}</strong>` : "--"}${map.acc_median != null ? `<span class="freq-percent">${num(map.acc_median, 1)}%</span>` : ""}</td><td class="numeric pp-value" title="${esc(map.calculation_error || t("100% perfect pp ceiling"))}">${num(map.pp_max, 0)}${map.pp_96 != null ? `<span class="freq-percent">96%: ${num(map.pp_96, 0)}</span>` : ""}</td><td class="numeric"><span class="freq-number">${num(map.frequency)}</span><span class="freq-percent">${num(ratio, 1)}%</span></td><td class="numeric">${num(map.bpm * rate, 0)}</td><td class="numeric">${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</td><td><div class="download-links"><a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! download without video (sign-in may be required)")}" aria-label="${t("osu! no-video download")}">${icon("download")}osu!</a><a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot download without video")}" aria-label="${t("SayoBot no-video download")}">${icon("download")}Sayo</a></div></td>`;
+  return `${bulk ? `<td><input type="checkbox" class="select-row" data-key="${esc(map.key)}" aria-label="Select ${esc(map.title)} ${map.mod}" ${state.selected.has(map.key) ? "checked" : ""}></td>` : ""}<td class="numeric rank-cell">${num(map.frequency_rank)}</td><td><div class="map-cell"><img class="map-cover" src="${esc(safeUrl(map.cover))}" alt="" loading="lazy"><div class="map-copy"><div class="artist">${esc(map.artist)}${playedBadge}</div><a href="${esc(map.osu_url)}" target="_blank" rel="noreferrer">${esc(map.title)}</a><div class="difficulty">${esc(map.difficulty)}</div><div class="creator">${esc(map.creator)} / ${esc(map.status)}</div></div></div></td><td>${renderStyleAndPatterns(map)}</td><td><span class="speed-badge speed-${map.mod}">${map.mod === "DT" ? "DT/NC" : map.mod}</span></td><td>${renderClientModRec(map)}</td><td class="numeric star-value" title="${esc(map.calculation_error || t("osu!mania stars at this speed"))}">${num(map.stars, 2)}</td><td class="numeric">${map.pp_median != null ? `<strong>${num(map.pp_median, 0)}</strong>` : "--"}${map.acc_median != null ? `<span class="freq-percent">${num(map.acc_median, 1)}%</span>` : ""}</td><td class="numeric pp-value" title="${esc(map.calculation_error || t("100% perfect pp ceiling"))}">${num(map.pp_max, 0)}${map.pp_96 != null ? `<span class="freq-percent">96%: ${num(map.pp_96, 0)}</span>` : ""}</td><td class="numeric"><span class="freq-number">${num(map.frequency)}</span><span class="freq-percent">${num(ratio, 1)}%</span></td><td class="numeric">${num(map.bpm * rate, 0)}</td><td class="numeric">${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</td><td><div class="download-links"><a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! download without video (sign-in may be required)")}" aria-label="${t("osu! no-video download")}">${icon("download")}osu!</a><a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot download without video")}" aria-label="${t("SayoBot no-video download")}">${icon("download")}Sayo</a></div></td>`;
 }
 
 function renderTable(table) {
