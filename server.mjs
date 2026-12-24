@@ -4,7 +4,11 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { gzip as gzipCb } from "node:zlib";
+import { promisify } from "node:util";
 import { setDefaultResultOrder } from "node:dns";
+
+const gzipAsync = promisify(gzipCb);
 import { Cache } from "./lib/cache.mjs";
 import { Sources } from "./lib/sources.mjs";
 import { Snapshot } from "./lib/snapshot.mjs";
@@ -42,6 +46,7 @@ const sources = new Sources(cache, {
   maniaTrackerKey: config.maniaTrackerKey || oauth?.maniaTrackerKey,
   maniaTrackerBackupKey: config.maniaTrackerBackupKey || oauth?.maniaTrackerBackupKey,
   localBeatmapDirectory: config.localBeatmapDirectory,
+  preferOfficialMaps: nodeRole === "gateway",
 });
 sources.snapshot = new Snapshot(path.join(root, 'data/snapshot/snapshot.sqlite'));
 
@@ -72,12 +77,40 @@ const mime = {
 let port = Number(process.env.PPHELPER_PORT) || 7277;
 const publicOrigin = config.publicOrigin ? new URL(config.publicOrigin).origin : null;
 const visitors = new Visitors(sources,cache,path.join(root,'downloads'),!!publicOrigin);
-function json(res, status, data) {
+function json(res, status, data, req = null) {
+  const raw = JSON.stringify(data);
+  if (
+    raw.length > 4096 &&
+    req &&
+    /\bgzip\b/i.test(req.headers["accept-encoding"] || "")
+  ) {
+    gzipAsync(Buffer.from(raw), { level: 1 })
+      .then((compressed) => {
+        res.writeHead(status, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Encoding": "gzip",
+          Vary: "Accept-Encoding",
+          "Content-Length": compressed.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(compressed);
+      })
+      .catch(() => {
+        if (!res.headersSent) {
+          res.writeHead(status, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(raw);
+        }
+      });
+    return;
+  }
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
-  res.end(JSON.stringify(data));
+  res.end(raw);
 }
 async function body(req) {
   let data = "";
@@ -147,14 +180,14 @@ const server = http.createServer(async (req, res) => {
         kParam === "4" || kParam === "7"
           ? jobs.latestFor?.(Number(kParam)) ?? null
           : jobs.latest;
-      return json(res, 200, target);
+      return json(res, 200, target, req);
     }
     if (
       req.method === "GET" &&
       /^\/api\/jobs\/[a-f0-9-]+$/.test(url.pathname)
     ) {
       const job = jobs.status(url.pathname.split("/").at(-1));
-      return json(res, job ? 200 : 404, job || { error: "Search not found." });
+      return json(res, job ? 200 : 404, job || { error: "Search not found." }, req);
     }
     if (req.method === "GET" && url.pathname === "/api/downloads")
       return json(res, 200, downloads.status());
@@ -180,7 +213,7 @@ const server = http.createServer(async (req, res) => {
           AbortSignal.timeout(90000),
         ),
       );
-      return json(res, 200, profile);
+      return json(res, 200, profile, req);
     }
     if (req.method === "GET" && url.pathname === "/api/image") {
       const imageUrl = new URL(url.searchParams.get("url"));
@@ -245,7 +278,7 @@ const server = http.createServer(async (req, res) => {
             AbortSignal.timeout(90000),
           ),
         );
-        return json(res, 200, profile);
+        return json(res, 200, profile, req);
       }
       if (url.pathname === "/api/cancel")
         return json(res, 200, jobs.cancel(input.id));

@@ -552,6 +552,7 @@ setInterval(renderTiming, 1000);
 async function watchJob() {
   if (state.polling) return;
   state.polling = true;
+  let pollStep = 0;
   try {
     while (state.job) {
       const watchedId = state.job;
@@ -597,7 +598,8 @@ async function watchJob() {
         }
         break;
       }
-      await new Promise((r) => setTimeout(r, 1100));
+      const waitMs = [200, 320, 550][pollStep++] ?? 1000;
+      await new Promise((r) => setTimeout(r, waitMs));
     }
   } catch (error) {
     toast(errorMessage(error));
