@@ -56,6 +56,7 @@ if (postgresUrl) {
   globalIndex = new GlobalIndexPg(postgresUrl, sources, cache, {
     autoStart: config.disableBackgroundSync !== true && nodeRole === "worker",
     role: nodeRole,
+    dataDir: path.join(root, "data"),
   });
   await globalIndex.init();
 } else {
