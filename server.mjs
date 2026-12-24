@@ -37,6 +37,7 @@ const cache = new Cache(path.join(root, "data"), {
     config.disableSqliteCache !== undefined
       ? Boolean(config.disableSqliteCache)
       : Boolean(redis && postgresUrl),
+  maxDiskAgeMs: nodeRole === "gateway" ? 3 * 86400 * 1000 : 0,
 });
 let oauth;
 try { oauth = JSON.parse(await fsp.readFile(path.join(root, 'oauth.local.json'), 'utf8')); }
@@ -460,17 +461,20 @@ server.on("listening", async () => {
           set: (k, v, ...a) => (k.startsWith("last-result-") ? v : cache.set(k, v, ...a)),
           has: (k, ...a) => (k.startsWith("last-result-") ? false : cache.has(k, ...a)),
         };
-        const warmJobs = new SearchJobs(sources, warmCache);
+        const warmJobs = new SearchJobs(sources, warmCache, { background: true });
         for (const k of [7, 4]) {
+          const keySuffix = k === 4 ? ":4k" : "";
           for (const p of STAGE_PRESETS_BY_KEY[k] || []) {
+            const rk = `search-result-top50-hybrid-v8${keySuffix}:${p.mode}:${p.min}:${p.max}`;
+            if (cache.has(rk, 7200000)) continue;
             while (sources.foregroundActive > 0) {
-              await new Promise((r) => setTimeout(r, 500));
+              await new Promise((r) => setTimeout(r, 600));
             }
             if (!globalIndex.isHealthy?.()) break;
             const started = warmJobs.start({ keys: k, mode: p.mode, min: p.min, max: p.max });
             const running = warmJobs.jobs.get(started.id);
             if (running?.task) await running.task.catch(() => {});
-            await new Promise((r) => setTimeout(r, 400));
+            await new Promise((r) => setTimeout(r, 1200));
           }
         }
       } catch {}
