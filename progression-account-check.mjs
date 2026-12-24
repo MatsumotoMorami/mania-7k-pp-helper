@@ -644,6 +644,32 @@ assert.ok(lnCalc.avg_ln_ms >= 450);
   assert.equal(recMidOd.cl, "optional");
   assert.ok(recMidOd.best_w320 > recMidOd.w_stable);
 
+  // 10. Verify rare 1-player Dan cohort with Top-100 BP score (bp = 68) is NOT suppressed as quality_noise
+  const rareDanFiltered = core.filterTableMaps(
+    [
+      {
+        key: "555:NM",
+        beatmap_id: 555,
+        title: "Rare Dan Song",
+        artist: "Artist",
+        difficulty: "7K",
+        mod: "NM",
+        stars: 4.15,
+        ln_ratio: 0.05,
+        pp_median: 245,
+        pp_96: 230,
+        quality_noise: false,
+        samples: [{ id: 909, pp: 242, acc: 95.8, bp: 68 }],
+      },
+    ],
+    { regularDan: "0dan", hideOutliers: true },
+    { mode: "pp", min: 4000, max: 6000 },
+    null,
+    [{ id: 909, username: "Solo0Dan", regular: { label: "0", group: "0dan", rating: 0.4 } }],
+  );
+  assert.equal(rareDanFiltered.length, 1);
+  assert.equal(rareDanFiltered[0].frequency, 1);
+
   assert.ok(w.document.getElementById("ladder-host").textContent.includes("Lazer"));
   w.close();
 }

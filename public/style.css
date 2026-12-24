@@ -2171,6 +2171,11 @@ dialog::backdrop {
   margin-top: 6px;
   font-variant-numeric: tabular-nums;
 }
+.diag-main-num .small {
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
 .diag-sub {
   font-size: 11px;
   color: var(--muted);
@@ -2262,7 +2267,11 @@ dialog::backdrop {
   border-radius: 6px;
 }
 .compact-map-table {
-  min-width: 760px;
+  min-width: 680px;
+}
+.compact-map-table th,
+.compact-map-table td {
+  padding: 8px 10px;
 }
 .gain-cell {
   color: var(--mint);

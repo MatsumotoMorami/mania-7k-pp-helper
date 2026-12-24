@@ -268,6 +268,13 @@ function clearDisplayedResultForKey(k, loadingHint = false) {
     $("frequency-table").innerHTML = `<div class="empty-table">${esc(t("No beatmaps to rank"))}</div>`;
 }
 
+function isStaleFallbackResult(res, k) {
+  return Boolean(
+    res?.query?.frontier_fallback &&
+      (state.syncStatus?.modes?.[k]?.bp_synced_players || 0) >= 500,
+  );
+}
+
 async function setKeyMode(
   newKeys,
   { reloadAccount = true, autoSwitchTable = false } = {},
@@ -310,12 +317,19 @@ async function setKeyMode(
 
   // 1. Check in-memory / IndexedDB / server session cache for this key mode
   let targetResult = state.resultsByKey[k];
+  if (isStaleFallbackResult(targetResult, k)) {
+    state.resultsByKey[k] = null;
+    targetResult = null;
+  }
   if (!targetResult && state.token) {
-    targetResult = await api(`/api/results/latest?keys=${k}`).catch(() => null);
+    const latestSrv = await api(`/api/results/latest?keys=${k}`).catch(() => null);
+    if (latestSrv && !isStaleFallbackResult(latestSrv, k)) targetResult = latestSrv;
   }
   if (!targetResult) {
     const stored = await loadPersonalResult(k);
-    if (stored && (stored.query?.keys || 7) === k) targetResult = stored;
+    if (stored && (stored.query?.keys || 7) === k && !isStaleFallbackResult(stored, k)) {
+      targetResult = stored;
+    }
   }
 
   if (targetResult && (targetResult.query?.keys || 7) === k) {
@@ -725,6 +739,14 @@ function syncFilterUI() {
 }
 
 function populateDanCohortFilters(players = []) {
+  const sampledPlayerIds = new Set();
+  for (const m of state.result?.maps || []) {
+    if (Array.isArray(m.samples)) {
+      for (const s of m.samples) sampledPlayerIds.add(s.id);
+    } else if (Array.isArray(m.player_ids)) {
+      for (const uid of m.player_ids) sampledPlayerIds.add(uid);
+    }
+  }
   for (const [side, selectId, anyText] of [
     ["regular", "filter-regular-dan", t("Any Regular dan")],
     ["ln", "filter-ln-dan", t("Any LN dan")],
@@ -732,7 +754,11 @@ function populateDanCohortFilters(players = []) {
     const sel = $(selectId);
     if (!sel) continue;
     const prev = state.filters[side === "regular" ? "regularDan" : "lnDan"];
-    const bins = danHistogram(players, side);
+    const bins = danHistogram(players, side).filter(
+      (b) =>
+        !sampledPlayerIds.size ||
+        b.rows.some((p) => sampledPlayerIds.has(p.id)),
+    );
     sel.innerHTML =
       `<option value="">${esc(anyText)}</option>` +
       bins
@@ -980,7 +1006,15 @@ $("ladder-search")?.addEventListener("input", (e) => {
   state.filters.search = e.target.value;
   clearTimeout(ladderSearchTimer);
   ladderSearchTimer = setTimeout(() => {
-    renderLadder(currentFilteredMaps());
+    if (!state.result) return;
+    const filteredMaps = currentFilteredMaps();
+    if ($("filter-summary")) {
+      $("filter-summary").textContent = `${num(filteredMaps.length)} / ${num(state.result.maps.length)} ${t("entries")}`;
+    }
+    if (state.mapLayout === "table") {
+      createTable("frequency-table", filteredMaps, "maps", { bulk: true });
+    }
+    renderLadder(filteredMaps);
   }, 90);
 });
 $("ladder-expand-all")?.addEventListener("click", () => {
@@ -2493,7 +2527,11 @@ async function boot() {
     const latestForSaved = info.latest_by_key?.[savedKey]
       ? await api(`/api/results/latest?keys=${savedKey}`)
       : await loadPersonalResult(savedKey);
-    if (latestForSaved && (latestForSaved.query?.keys || 7) === savedKey) {
+    if (
+      latestForSaved &&
+      (latestForSaved.query?.keys || 7) === savedKey &&
+      !isStaleFallbackResult(latestForSaved, savedKey)
+    ) {
       state.result = latestForSaved;
       state.resultsByKey[savedKey] = latestForSaved;
       const query = state.result.query;
@@ -2503,6 +2541,25 @@ async function boot() {
         true;
       changeMode();
       renderResult();
+    } else if (
+      latestForSaved?.query &&
+      (latestForSaved.query.keys || 7) === savedKey &&
+      isStaleFallbackResult(latestForSaved, savedKey) &&
+      !info.active_job
+    ) {
+      const q = latestForSaved.query;
+      state.range[q.mode] = [q.min, q.min >= q.max ? q.max : q.max];
+      state.rangesByKey[savedKey][q.mode] = [q.min, q.max];
+      const radio = document.querySelector(`input[name=mode][value=${q.mode}]`);
+      if (radio) radio.checked = true;
+      changeMode();
+      void triggerSearch({
+        mode: q.mode,
+        min: q.min,
+        max: q.max,
+        refresh: false,
+        keys: savedKey,
+      });
     }
     if (info.active_job) {
       state.job = info.active_job;

@@ -279,14 +279,14 @@ export function recomputeForPlayers(map, allowedIds) {
   const cleanCount = samples.filter(
     (s) =>
       (s.acc == null || s.acc >= 93) &&
-      (s.bp == null || s.bp <= 42) &&
+      (s.bp == null || s.bp <= 85) &&
       !s.nf_low,
   ).length;
   const accMedian = medianOf(accs);
   const bpMedian = medianOf(bps);
   const qualityNoise =
     (accMedian != null && accMedian < 92.5) ||
-    (bpMedian != null && bpMedian > 43 && samples.length <= 2);
+    (allowedIds.size > 4 && bpMedian != null && bpMedian > 88 && samples.length <= 2);
   return {
     ...map,
     frequency: freq,
