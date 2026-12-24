@@ -453,7 +453,14 @@ server.on("listening", async () => {
       try {
         const { STAGE_PRESETS_BY_KEY } = await import("./public/core.js");
         const { SearchJobs } = await import("./lib/jobs.mjs");
-        const warmJobs = new SearchJobs(sources, cache);
+        const warmCache = {
+          get: (k, ...a) => (k.startsWith("last-result-") ? null : cache.get(k, ...a)),
+          getAsync: (k, ...a) =>
+            k.startsWith("last-result-") ? Promise.resolve(null) : cache.getAsync(k, ...a),
+          set: (k, v, ...a) => (k.startsWith("last-result-") ? v : cache.set(k, v, ...a)),
+          has: (k, ...a) => (k.startsWith("last-result-") ? false : cache.has(k, ...a)),
+        };
+        const warmJobs = new SearchJobs(sources, warmCache);
         for (const k of [7, 4]) {
           for (const p of STAGE_PRESETS_BY_KEY[k] || []) {
             while (sources.foregroundActive > 0) {
