@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { gzip as gzipCb } from "node:zlib";
 import { promisify } from "node:util";
 import { setDefaultResultOrder } from "node:dns";
@@ -78,6 +79,59 @@ const mime = {
 let port = Number(process.env.PPHELPER_PORT) || 7277;
 const publicOrigin = config.publicOrigin ? new URL(config.publicOrigin).origin : null;
 const visitors = new Visitors(sources,cache,path.join(root,'downloads'),!!publicOrigin);
+const imgDir = path.join(root, "data", "img-cache");
+const imgMem = new Map();
+const imgInflight = new Map();
+
+async function fetchCachedImage(href) {
+  const mem = imgMem.get(href);
+  if (mem && Date.now() - mem.ts < 604800000) {
+    imgMem.delete(href);
+    imgMem.set(href, mem);
+    return mem;
+  }
+  if (imgInflight.has(href)) return imgInflight.get(href);
+  const task = (async () => {
+    const hash = createHash("sha1").update(href).digest("hex");
+    const diskMeta = path.join(imgDir, `${hash}.json`);
+    const diskBin = path.join(imgDir, `${hash}.bin`);
+    try {
+      const st = await fsp.stat(diskBin);
+      if (Date.now() - st.mtimeMs < 604800000) {
+        const [metaRaw, buf] = await Promise.all([
+          fsp.readFile(diskMeta, "utf8"),
+          fsp.readFile(diskBin),
+        ]);
+        const { type } = JSON.parse(metaRaw);
+        const entry = { type, buf, etag: `W/"${hash.slice(0, 16)}-${buf.length}"`, ts: st.mtimeMs };
+        if (imgMem.size >= 240) imgMem.delete(imgMem.keys().next().value);
+        imgMem.set(href, entry);
+        return entry;
+      }
+    } catch {}
+    const response = await fetch(href, { signal: AbortSignal.timeout(15000) });
+    const type = response.headers.get("content-type") || "";
+    if (!response.ok || !/^image\/(jpeg|png|webp|gif|svg\+xml)/.test(type))
+      throw new Error("Image unavailable.");
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length > 5000000) throw new Error("Image is too large.");
+    const entry = { type, buf, etag: `W/"${hash.slice(0, 16)}-${buf.length}"`, ts: Date.now() };
+    if (imgMem.size >= 240) imgMem.delete(imgMem.keys().next().value);
+    imgMem.set(href, entry);
+    fsp
+      .mkdir(imgDir, { recursive: true })
+      .then(() =>
+        Promise.all([
+          fsp.writeFile(diskMeta, JSON.stringify({ type })),
+          fsp.writeFile(diskBin, buf),
+        ]),
+      )
+      .catch(() => {});
+    return entry;
+  })().finally(() => imgInflight.delete(href));
+  imgInflight.set(href, task);
+  return task;
+}
 function json(res, status, data, req = null) {
   const raw = JSON.stringify(data);
   if (
@@ -135,63 +189,11 @@ const server = http.createServer(async (req, res) => {
     return json(res, 403, { error: "Invalid origin." });
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   try {
-    const {jobs,downloads,token}=visitors.get(req,res);
-    if (req.method === 'GET' && /^\/api\/downloads\/files\/\d+$/.test(url.pathname)) {
-      const id = Number(url.pathname.split('/').at(-1));
-      if (!downloads.status()?.items.some(item=>item.id===id&&item.status==='saved'))
-        return json(res,404,{error:'Downloaded file is not available.'});
-      const filename=path.join(downloads.directory,`${id}-novideo.osz`);
-      const stat=await fsp.stat(filename);
-      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':stat.size,
-        'Content-Disposition':`attachment; filename="${id}-novideo.osz"`,'Cache-Control':'private, no-store'});
-      fs.createReadStream(filename).pipe(res);
-      return;
-    }
+    // Stateless public endpoints FIRST (never emit Set-Cookie, enabling full browser & CDN edge caching!)
     if (req.method === "GET" && url.pathname === "/api/health")
       return json(res, 200, { app: "mania-7k-pp-helper", root, port });
-    if (req.method === "GET" && url.pathname === "/api/info")
-      return json(res, 200, {
-        token,
-        root,
-        download_directory: downloads.directory,
-        hosted: !!publicOrigin,
-        active_job:
-          [...jobs.jobs.values()].find((j) => j.status === "running")?.id ||
-          null,
-        latest: jobs.latest
-          ? { id: jobs.latest.id, completed_at: jobs.latest.completed_at, keys: jobs.latest.query?.keys || 7 }
-          : null,
-        latest_by_key: {
-          7: jobs.latestFor?.(7) ? { id: jobs.latestFor(7).id, completed_at: jobs.latestFor(7).completed_at } : null,
-          4: jobs.latestFor?.(4) ? { id: jobs.latestFor(4).id, completed_at: jobs.latestFor(4).completed_at } : null,
-        },
-        cache: {
-          memory_mb: cache.memoryBytes / 1048576,
-          redis: redis?.status || "disabled",
-        },
-        snapshot: sources.snapshot.open() ? {date:sources.snapshot.date, scope:'Mania top 10,000 sample; legacy BP preview'} : null,
-        global_index: await globalIndex.status(),
-        cluster: globalIndex.clusterStatus?.() || { enabled: false, healthy: true, degraded: false },
-      });
     if (req.method === "GET" && url.pathname === "/api/sync/status")
       return json(res, 200, await globalIndex.status());
-    if (req.method === "GET" && url.pathname === "/api/results/latest") {
-      const kParam = url.searchParams.get("keys");
-      const target =
-        kParam === "4" || kParam === "7"
-          ? jobs.latestFor?.(Number(kParam)) ?? null
-          : jobs.latest;
-      return json(res, 200, target, req);
-    }
-    if (
-      req.method === "GET" &&
-      /^\/api\/jobs\/[a-f0-9-]+$/.test(url.pathname)
-    ) {
-      const job = jobs.status(url.pathname.split("/").at(-1));
-      return json(res, job ? 200 : 404, job || { error: "Search not found." }, req);
-    }
-    if (req.method === "GET" && url.pathname === "/api/downloads")
-      return json(res, 200, downloads.status());
     if (
       req.method === "GET" &&
       (url.pathname === "/api/player" || url.pathname === "/api/player/analyze")
@@ -230,33 +232,149 @@ const server = http.createServer(async (req, res) => {
         )
       )
         return json(res, 400, { error: "Unsupported image source." });
-      const stored = await cache.memo(
-        `image-v1:${imageUrl.href}`,
-        604800000,
-        async () => {
-          const response = await fetch(imageUrl, {
-            signal: AbortSignal.timeout(20000),
-          });
-          const type = response.headers.get("content-type") || "";
-          if (
-            !response.ok ||
-            !/^image\/(jpeg|png|webp|gif|svg\+xml)/.test(type)
-          )
-            throw new Error("Image unavailable.");
-          const bytes = Buffer.from(await response.arrayBuffer());
-          if (bytes.length > 5000000) throw new Error("Image is too large.");
-          return { type, bytes: bytes.toString("base64") };
-        },
-      );
+      const stored = await fetchCachedImage(imageUrl.href);
+      if (req.headers["if-none-match"] === stored.etag) {
+        res.writeHead(304, {
+          ETag: stored.etag,
+          "Cache-Control": "public, max-age=604800, immutable",
+        });
+        res.end();
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": stored.type,
-        "Cache-Control": "public, max-age=86400",
+        "Content-Length": stored.buf.length,
+        ETag: stored.etag,
+        "Cache-Control": "public, max-age=604800, immutable",
         "Content-Security-Policy":
           "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       });
-      res.end(Buffer.from(stored.bytes, "base64"));
+      res.end(stored.buf);
       return;
     }
+    if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/assets/dans/")) {
+      const bytes = await loadDanAsset(url.pathname, cache, { root });
+      if (!bytes) return json(res, 404, { error: "Unknown dan badge." });
+      res.writeHead(200, {
+        "Content-Type": "image/svg+xml",
+        "Content-Length": bytes.length,
+        "Cache-Control": "public, max-age=604800, immutable",
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      });
+      res.end(req.method === "HEAD" ? undefined : bytes);
+      return;
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && !url.pathname.startsWith("/api/")) {
+      const base = path.join(root, "public");
+      const filename = path.resolve(
+        base,
+        "." +
+          decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname),
+      );
+      if (!filename.startsWith(base + path.sep))
+        return json(res, 403, { error: "Invalid path." });
+      const stat = await fsp.stat(filename).catch(() => null);
+      if (!stat?.isFile()) return json(res, 404, { error: "File not found." });
+      const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+      const isImmutable =
+        url.pathname.includes("/vendor/") ||
+        url.pathname.includes("/fonts/") ||
+        url.searchParams.has("v");
+      const cacheControl = isImmutable
+        ? "public, max-age=604800, immutable"
+        : "public, max-age=0, must-revalidate";
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl });
+        res.end();
+        return;
+      }
+      const ext = path.extname(filename);
+      const contentType = mime[ext] || "application/octet-stream";
+      if (
+        req.method === "GET" &&
+        stat.size > 1024 &&
+        stat.size < 2097152 &&
+        [".html", ".js", ".css", ".svg"].includes(ext) &&
+        /\bgzip\b/i.test(req.headers["accept-encoding"] || "")
+      ) {
+        const rawBytes = await fsp.readFile(filename);
+        const compressed = await gzipAsync(rawBytes, { level: 6 });
+        res.writeHead(200, {
+          "Content-Type": contentType,
+          "Content-Encoding": "gzip",
+          Vary: "Accept-Encoding",
+          "Content-Length": compressed.length,
+          ETag: etag,
+          "Cache-Control": cacheControl,
+        });
+        res.end(compressed);
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Content-Length": stat.size,
+        ETag: etag,
+        "Cache-Control": cacheControl,
+      });
+      if (req.method === "HEAD") res.end();
+      else fs.createReadStream(filename).pipe(res);
+      return;
+    }
+
+    const {jobs,downloads,token}=visitors.get(req,res);
+    if (req.method === 'GET' && /^\/api\/downloads\/files\/\d+$/.test(url.pathname)) {
+      const id = Number(url.pathname.split('/').at(-1));
+      if (!downloads.status()?.items.some(item=>item.id===id&&item.status==='saved'))
+        return json(res,404,{error:'Downloaded file is not available.'});
+      const filename=path.join(downloads.directory,`${id}-novideo.osz`);
+      const stat=await fsp.stat(filename);
+      res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':stat.size,
+        'Content-Disposition':`attachment; filename="${id}-novideo.osz"`,'Cache-Control':'private, no-store'});
+      fs.createReadStream(filename).pipe(res);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/info")
+      return json(res, 200, {
+        token,
+        root,
+        download_directory: downloads.directory,
+        hosted: !!publicOrigin,
+        active_job:
+          [...jobs.jobs.values()].find((j) => j.status === "running")?.id ||
+          null,
+        latest: jobs.latest
+          ? { id: jobs.latest.id, completed_at: jobs.latest.completed_at, keys: jobs.latest.query?.keys || 7 }
+          : null,
+        latest_by_key: {
+          7: jobs.latestFor?.(7) ? { id: jobs.latestFor(7).id, completed_at: jobs.latestFor(7).completed_at } : null,
+          4: jobs.latestFor?.(4) ? { id: jobs.latestFor(4).id, completed_at: jobs.latestFor(4).completed_at } : null,
+        },
+        cache: {
+          memory_mb: cache.memoryBytes / 1048576,
+          redis: redis?.status || "disabled",
+        },
+        snapshot: sources.snapshot.open() ? {date:sources.snapshot.date, scope:'Mania top 10,000 sample; legacy BP preview'} : null,
+        global_index: await globalIndex.status(),
+        cluster: globalIndex.clusterStatus?.() || { enabled: false, healthy: true, degraded: false },
+      }, req);
+    if (req.method === "GET" && url.pathname === "/api/results/latest") {
+      const kParam = url.searchParams.get("keys");
+      const target =
+        kParam === "4" || kParam === "7"
+          ? jobs.latestFor?.(Number(kParam)) ?? null
+          : jobs.latest;
+      return json(res, 200, target, req);
+    }
+    if (
+      req.method === "GET" &&
+      /^\/api\/jobs\/[a-f0-9-]+$/.test(url.pathname)
+    ) {
+      const job = jobs.status(url.pathname.split("/").at(-1));
+      return json(res, job ? 200 : 404, job || { error: "Search not found." }, req);
+    }
+    if (req.method === "GET" && url.pathname === "/api/downloads")
+      return json(res, 200, downloads.status());
     if (req.method === "POST") {
       if (req.headers["x-app-token"] !== token)
         return json(res, 403, { error: "Reload the page and try again." });
@@ -300,42 +418,7 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 404, { error: "Endpoint not found." });
     }
-    if (req.method !== "GET" && req.method !== "HEAD")
-      return json(res, 405, { error: "Method not allowed." });
-    if (url.pathname.startsWith("/assets/dans/")) {
-      const bytes = await loadDanAsset(url.pathname, cache, { root });
-      if (!bytes) return json(res, 404, { error: "Unknown dan badge." });
-      res.writeHead(200, {
-        "Content-Type": "image/svg+xml",
-        "Content-Length": bytes.length,
-        "Cache-Control": "public, max-age=86400",
-        "Content-Security-Policy":
-          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      });
-      res.end(req.method === "HEAD" ? undefined : bytes);
-      return;
-    }
-    const base = path.join(root, "public");
-    const filename = path.resolve(
-      base,
-      "." +
-        decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname),
-    );
-    if (!filename.startsWith(base + path.sep))
-      return json(res, 403, { error: "Invalid path." });
-    const stat = await fsp.stat(filename).catch(() => null);
-    if (!stat?.isFile()) return json(res, 404, { error: "File not found." });
-    res.writeHead(200, {
-      "Content-Type":
-        mime[path.extname(filename)] || "application/octet-stream",
-      "Content-Length": stat.size,
-      "Cache-Control":
-        url.pathname.includes("/vendor/") || url.pathname.includes("/fonts/")
-          ? "public, max-age=86400"
-          : "no-cache",
-    });
-    if (req.method === "HEAD") res.end();
-    else fs.createReadStream(filename).pipe(res);
+    return json(res, 405, { error: "Method not allowed." });
   } catch (error) {
     json(res, 400, { error: error.message });
   }
@@ -365,6 +448,27 @@ server.on("listening", async () => {
       stdio: "ignore",
       windowsHide: true,
     }).unref();
+  if (nodeRole === "gateway" && postgresUrl) {
+    setTimeout(async () => {
+      try {
+        const { STAGE_PRESETS_BY_KEY } = await import("./public/core.js");
+        const { SearchJobs } = await import("./lib/jobs.mjs");
+        const warmJobs = new SearchJobs(sources, cache);
+        for (const k of [7, 4]) {
+          for (const p of STAGE_PRESETS_BY_KEY[k] || []) {
+            while (sources.foregroundActive > 0) {
+              await new Promise((r) => setTimeout(r, 500));
+            }
+            if (!globalIndex.isHealthy?.()) break;
+            const started = warmJobs.start({ keys: k, mode: p.mode, min: p.min, max: p.max });
+            const running = warmJobs.jobs.get(started.id);
+            if (running?.task) await running.task.catch(() => {});
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        }
+      } catch {}
+    }, 3000).unref?.();
+  }
 });
 process.on("SIGINT", () => {
   globalIndex.stop();

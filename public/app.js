@@ -1,5 +1,5 @@
-import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261223";
-import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261223";
+import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261225";
+import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261225";
 initLanguage();
 import {
   STAGE_PRESETS,
@@ -17,7 +17,7 @@ import {
   filterTableMaps,
   buildLadderTiers,
   parseOsrHeader,
-} from "./core.js?v=20261223";
+} from "./core.js?v=20261225";
 
 const $ = (id) => document.getElementById(id);
 const esc = (value) =>
@@ -36,7 +36,18 @@ const num = (value, digits = 0) =>
       })
     : "--";
 const icon = (name) => `<i data-lucide="${name}"></i>`;
-const icons = () => window.lucide?.createIcons();
+const DL_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
+const icons = (rootEl) => {
+  if (!window.lucide) return;
+  if (rootEl) {
+    if (rootEl.querySelector?.("[data-lucide]")) {
+      window.lucide.createIcons({ root: rootEl });
+    }
+    return;
+  }
+  window.lucide.createIcons();
+};
 const safeUrl = (value) => {
   try {
     const u = new URL(value);
@@ -467,6 +478,22 @@ async function triggerSearch(searchMode, min, max, refresh = false) {
     state.selected.clear();
     state.tables.clear();
     state.closedTiers.clear();
+    if (job.status === "complete") {
+      state.job = null;
+      const finalRes = await api(`/api/results/latest?keys=${searchKeys}`);
+      $("search-button").disabled = false;
+      $("progress-section").hidden = true;
+      if (finalRes) {
+        const rk = finalRes.query?.keys === 4 ? 4 : 7;
+        state.resultsByKey[rk] = finalRes;
+        void savePersonalResult(finalRes, rk);
+        if (rk === state.keys) {
+          state.result = finalRes;
+          renderResult(true);
+        }
+      }
+      return;
+    }
     showProgress(job);
     watchJob();
   } catch (error) {
@@ -796,7 +823,6 @@ function renderLadder(maps) {
   });
 
   updateLadderSelectionBar();
-  icons();
 }
 
 function renderStyleAndPatterns(map) {
@@ -868,8 +894,8 @@ function renderLadderRow(map, myPlay, poolSize) {
       <span class="freq-percent">${num(ratio, 1)}%</span>
     </div>
     <div class="download-links">
-      <a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! no-video download")}">${icon("download")}osu!</a>
-      <a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot no-video download")}">${icon("download")}Sayo</a>
+      <a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! no-video download")}">${DL_SVG}osu!</a>
+      <a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot no-video download")}">${DL_SVG}Sayo</a>
     </div>
   </div>`;
 }
@@ -949,9 +975,13 @@ $("filter-reset")?.addEventListener("click", () => {
   renderMapViews();
 });
 
+let ladderSearchTimer;
 $("ladder-search")?.addEventListener("input", (e) => {
   state.filters.search = e.target.value;
-  renderLadder(currentFilteredMaps());
+  clearTimeout(ladderSearchTimer);
+  ladderSearchTimer = setTimeout(() => {
+    renderLadder(currentFilteredMaps());
+  }, 90);
 });
 $("ladder-expand-all")?.addEventListener("click", () => {
   state.closedTiers.clear();
@@ -971,18 +1001,39 @@ $("ladder-batch-download")?.addEventListener("click", startDownloads);
 $("ladder-host")?.addEventListener("change", (event) => {
   if (event.target.matches(".select-row")) {
     const key = event.target.dataset.key;
-    if (event.target.checked) state.selected.add(key);
+    const checked = event.target.checked;
+    if (checked) state.selected.add(key);
     else state.selected.delete(key);
-    refreshSelections();
+    event.target.closest(".ladder-row")?.classList.toggle("selected-row", checked);
+    const tierEl = event.target.closest(".ladder-tier");
+    const tierCb = tierEl?.querySelector(".select-tier");
+    if (tierCb && tierEl) {
+      const allRows = tierEl.querySelectorAll(".select-row");
+      let selCnt = 0;
+      allRows.forEach((cb) => { if (cb.checked) selCnt++; });
+      tierCb.checked = allRows.length > 0 && selCnt === allRows.length;
+      tierCb.indeterminate = selCnt > 0 && selCnt < allRows.length;
+    }
+    updateLadderSelectionBar();
+    if (state.mapLayout === "table") {
+      for (const table of state.tables.values()) if (table.bulk) renderTable(table);
+    }
+    return;
   }
   if (event.target.matches(".select-tier")) {
+    const checked = event.target.checked;
+    event.target.indeterminate = false;
     const tierEl = event.target.closest(".ladder-tier");
     tierEl?.querySelectorAll(".select-row").forEach((cb) => {
-      cb.checked = event.target.checked;
-      if (event.target.checked) state.selected.add(cb.dataset.key);
+      cb.checked = checked;
+      cb.closest(".ladder-row")?.classList.toggle("selected-row", checked);
+      if (checked) state.selected.add(cb.dataset.key);
       else state.selected.delete(cb.dataset.key);
     });
-    refreshSelections();
+    updateLadderSelectionBar();
+    if (state.mapLayout === "table") {
+      for (const table of state.tables.values()) if (table.bulk) renderTable(table);
+    }
   }
 });
 
@@ -1985,10 +2036,12 @@ function createTable(id, rows, type, { bulk = false } = {}) {
       : ""
   }${bulk ? `<span class="selection-count"></span><button class="secondary compact batch-download" disabled>${icon("download")}${t("Download selected")}</button>` : ""}</div></div><div class="table-scroll"></div><div class="pagination"></div>`;
   host.querySelector(".search-input").value = table.query;
+  let tableSearchTimer;
   host.querySelector(".search-input").oninput = (event) => {
     table.query = event.target.value.toLowerCase();
     table.page = 1;
-    renderTable(table);
+    clearTimeout(tableSearchTimer);
+    tableSearchTimer = setTimeout(() => renderTable(table), 80);
   };
   const select = host.querySelector(".sort-select");
   if (select) select.value = table.key;
@@ -2137,7 +2190,7 @@ function mapRow(map, bulk) {
   const playedBadge = myPlay
     ? ` <span class="played-badge">✓ ${myPlay.pp ? `${num(myPlay.pp, 0)}pp` : "已进库"}</span>`
     : "";
-  return `${bulk ? `<td><input type="checkbox" class="select-row" data-key="${esc(map.key)}" aria-label="Select ${esc(map.title)} ${map.mod}" ${state.selected.has(map.key) ? "checked" : ""}></td>` : ""}<td class="numeric rank-cell">${num(map.frequency_rank)}</td><td><div class="map-cell"><img class="map-cover" src="${esc(safeUrl(map.cover))}" alt="" loading="lazy"><div class="map-copy"><div class="artist">${esc(map.artist)}${playedBadge}</div><a href="${esc(map.osu_url)}" target="_blank" rel="noreferrer">${esc(map.title)}</a><div class="difficulty">${esc(map.difficulty)}</div><div class="creator">${esc(map.creator)} / ${esc(map.status)}</div></div></div></td><td>${renderStyleAndPatterns(map)}</td><td><span class="speed-badge speed-${map.mod}">${map.mod === "DT" ? "DT/NC" : map.mod}</span></td><td>${renderClientModRec(map)}</td><td class="numeric star-value" title="${esc(map.calculation_error || t("osu!mania stars at this speed"))}">${num(map.stars, 2)}</td><td class="numeric">${map.pp_median != null ? `<strong>${num(map.pp_median, 0)}</strong>` : "--"}${map.acc_median != null ? `<span class="freq-percent">${num(map.acc_median, 1)}%</span>` : ""}</td><td class="numeric pp-value" title="${esc(map.calculation_error || t("100% perfect pp ceiling"))}">${num(map.pp_max, 0)}${map.pp_96 != null ? `<span class="freq-percent">96%: ${num(map.pp_96, 0)}</span>` : ""}</td><td class="numeric"><span class="freq-number">${num(map.frequency)}</span><span class="freq-percent">${num(ratio, 1)}%</span></td><td class="numeric">${num(map.bpm * rate, 0)}</td><td class="numeric">${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</td><td><div class="download-links"><a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! download without video (sign-in may be required)")}" aria-label="${t("osu! no-video download")}">${icon("download")}osu!</a><a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot download without video")}" aria-label="${t("SayoBot no-video download")}">${icon("download")}Sayo</a></div></td>`;
+  return `${bulk ? `<td><input type="checkbox" class="select-row" data-key="${esc(map.key)}" aria-label="Select ${esc(map.title)} ${map.mod}" ${state.selected.has(map.key) ? "checked" : ""}></td>` : ""}<td class="numeric rank-cell">${num(map.frequency_rank)}</td><td><div class="map-cell"><img class="map-cover" src="${esc(safeUrl(map.cover))}" alt="" loading="lazy"><div class="map-copy"><div class="artist">${esc(map.artist)}${playedBadge}</div><a href="${esc(map.osu_url)}" target="_blank" rel="noreferrer">${esc(map.title)}</a><div class="difficulty">${esc(map.difficulty)}</div><div class="creator">${esc(map.creator)} / ${esc(map.status)}</div></div></div></td><td>${renderStyleAndPatterns(map)}</td><td><span class="speed-badge speed-${map.mod}">${map.mod === "DT" ? "DT/NC" : map.mod}</span></td><td>${renderClientModRec(map)}</td><td class="numeric star-value" title="${esc(map.calculation_error || t("osu!mania stars at this speed"))}">${num(map.stars, 2)}</td><td class="numeric">${map.pp_median != null ? `<strong>${num(map.pp_median, 0)}</strong>` : "--"}${map.acc_median != null ? `<span class="freq-percent">${num(map.acc_median, 1)}%</span>` : ""}</td><td class="numeric pp-value" title="${esc(map.calculation_error || t("100% perfect pp ceiling"))}">${num(map.pp_max, 0)}${map.pp_96 != null ? `<span class="freq-percent">96%: ${num(map.pp_96, 0)}</span>` : ""}</td><td class="numeric"><span class="freq-number">${num(map.frequency)}</span><span class="freq-percent">${num(ratio, 1)}%</span></td><td class="numeric">${num(map.bpm * rate, 0)}</td><td class="numeric">${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</td><td><div class="download-links"><a class="download-link" href="${esc(map.download_osu)}" target="_blank" rel="noreferrer" title="${t("osu! download without video (sign-in may be required)")}" aria-label="${t("osu! no-video download")}">${DL_SVG}osu!</a><a class="download-link" href="${esc(map.download_sayo)}" target="_blank" rel="noreferrer" title="${t("SayoBot download without video")}" aria-label="${t("SayoBot no-video download")}">${DL_SVG}Sayo</a></div></td>`;
 }
 
 function renderTable(table) {
@@ -2163,7 +2216,7 @@ function renderTable(table) {
       `${num(state.selected.size)} ${t("selected")}`;
     host.querySelector(".batch-download").disabled = !state.selected.size;
   }
-  icons();
+  icons(host);
 }
 
 function refreshSelections() {

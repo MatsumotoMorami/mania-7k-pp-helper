@@ -173,6 +173,7 @@ export function patternLabels(map) {
  * client & Classic (CL) Mod recommendation for maximizing customAcc & PP.
  */
 export function recommendClientMod(map) {
+  if (map && typeof map === "object" && map._clientRec) return map._clientRec;
   const hasOd = map?.od != null && Number.isFinite(Number(map.od));
   const od = hasOd ? Number(map.od) : 8.0;
   const mod = map?.mod || "NM";
@@ -233,7 +234,7 @@ export function recommendClientMod(map) {
     reason += ` · 含 ${Math.round(lnRatio * 100)}% 面条：Lazer 头尾独立计判，尾判小失误不会像 Stable 那样把完美头判连带拉成 200/100`;
   }
 
-  return {
+  const out = {
     client,
     cl,
     cl_label,
@@ -249,6 +250,14 @@ export function recommendClientMod(map) {
     ln_hint,
     reason,
   };
+  if (map && typeof map === "object") {
+    Object.defineProperty(map, "_clientRec", {
+      value: out,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return out;
 }
 
 export function recomputeForPlayers(map, allowedIds) {
