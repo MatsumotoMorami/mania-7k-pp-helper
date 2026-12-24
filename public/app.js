@@ -1,5 +1,5 @@
-import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261225";
-import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261225";
+import { t, statusText, locale, initLanguage } from "./i18n.js?v=20261225c";
+import { loadPersonalResult, savePersonalResult } from "./visitor-storage.js?v=20261225c";
 initLanguage();
 import {
   STAGE_PRESETS,
@@ -17,7 +17,7 @@ import {
   filterTableMaps,
   buildLadderTiers,
   parseOsrHeader,
-} from "./core.js?v=20261225";
+} from "./core.js?v=20261225c";
 
 const $ = (id) => document.getElementById(id);
 const esc = (value) =>
@@ -2548,18 +2548,12 @@ async function boot() {
       !info.active_job
     ) {
       const q = latestForSaved.query;
-      state.range[q.mode] = [q.min, q.min >= q.max ? q.max : q.max];
+      state.range[q.mode] = [q.min, q.max];
       state.rangesByKey[savedKey][q.mode] = [q.min, q.max];
       const radio = document.querySelector(`input[name=mode][value=${q.mode}]`);
       if (radio) radio.checked = true;
       changeMode();
-      void triggerSearch({
-        mode: q.mode,
-        min: q.min,
-        max: q.max,
-        refresh: false,
-        keys: savedKey,
-      });
+      void triggerSearch(q.mode, q.min, q.max, false);
     }
     if (info.active_job) {
       state.job = info.active_job;
